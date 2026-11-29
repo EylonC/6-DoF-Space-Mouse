@@ -56,7 +56,28 @@ button.pull = digitalio.Pull.UP
 RELEASE_DELAY = 0.3
 last_pressed_time = 0
 
-smooth_yaw = 0.0
+# smooth_yaw = 0.0
+YAW_GAIN = 3.0
+CROSS_COUPLING = 0.2
+
+W = [
+    # Row 0: Pitch (S0_z minus average of S1_z and S2_z)
+    [ 0.0,  0.0,  1.0,   0.0,  0.0, -0.5,   0.0,  0.0, -0.5],
+    # Row 1: Roll (S1_z minus S2_z)
+    [ 0.0,  0.0,  0.0,   0.0,  0.0,  1.0,   0.0,  0.0, -1.0],
+    # Row 2: Yaw (S1_x minus S2_x, with gain and roll cross-coupling correction)
+    [ 0.0,  0.0,  0.0,   YAW_GAIN, 0.0, -CROSS_COUPLING*YAW_GAIN, -YAW_GAIN, 0.0, CROSS_COUPLING*YAW_GAIN],
+    # Row 3: Trans X (Averaged across fixed S0, S1, S2 X axes)
+    [-1.0/3.0, 0.0, 0.0,  1.0/3.0, 0.0, 0.0,  1.0/3.0, 0.0, 0.0],
+    # Row 4: Trans Y (Averaged across fixed S0, S1, S2 Y axes)
+    [0.0, -1.0/3.0, 0.0,  0.0, 1.0/3.0, 0.0,  0.0, 1.0/3.0, 0.0],
+    # Row 5: Trans Z (Averaged across S0, S1, S2 Z axes)
+    [0.0,  0.0,  1.0/3.0, 0.0,  0.0, 1.0/3.0,  0.0,  0.0, 1.0/3.0]
+]
+
+NCH = 3 * len(sensors)
+smoothed = [0.0] * 6
+out_deadband = [10.0, 10.0, 10.0, 15.0, 15.0, 15.0] # Deadbands for [pitch, roll, yaw, tx, ty, tz]
 
 kbd = Keyboard(usb_hid.devices)
 
@@ -77,11 +98,17 @@ for sensor in sensors:
     for _ in range(3):
         _ = sensor.magnetic
         time.sleep(0.05)
-
+"""
 baseline_readings = []
 for idx, sensor in enumerate(sensors):
     mx, my, mz = sensor.magnetic
     baseline_readings.append(np.array([mx, my, mz]))
+"""
+
+baseline_readings = []
+for sensor in sensors:
+    mx, my, mz = sensor.magnetic
+    baseline_readings.extend([mx, my, mz])
 
 print("Baseline locked in! Starting main loop...")
 
@@ -107,7 +134,7 @@ while True:
         delta_moments = []
         
         NOISE_THRESHOLD_TRANS = 15.0
-        NOISE_THRESHOLD_ROT = 8.0
+        NOISE_THRESHOLD_ROT = 10.0
         
         for idx, sensor in enumerate(sensors):
             components = sensor.magnetic
@@ -147,7 +174,7 @@ while True:
 
         print(f"{magnetic_readings}{shift_status_str}")
         print(magnetic_moments)
-        
+        """
         s0_fixed_x = -delta_moments[0][0]
         s0_fixed_y = -delta_moments[0][1]
         s0_fixed_z =  delta_moments[0][2]
@@ -159,7 +186,6 @@ while True:
         pitch = s0_fixed_z - ((delta_moments[1][2] + delta_moments[2][2]) / 2.0)
         roll = delta_moments[1][2] - delta_moments[2][2]
         
-        YAW_GAIN = 3.0
         raw_yaw = (delta_moments[1][0] - delta_moments[2][0]) * YAW_GAIN
         
         ALPHA_YAW = 0.4
@@ -167,6 +193,36 @@ while True:
         
         if abs(smooth_yaw) < 3.0:
             smooth_yaw = 0.0
+        """
+        
+        # Flatten current sensor readings into a 9-item list
+        raw = []
+        for sensor in sensors:
+            mx, my, mz = sensor.magnetic
+            raw.extend([mx, my, mz])
+
+        # Delta from rest baseline
+        d = [raw[idx] - baseline_readings[idx] for idx in range(NCH)]
+        
+        # Apply Sensor 0's 180° axis inversion directly to its X and Y deltas
+        d[0] = -d[0]
+        d[1] = -d[1]
+
+        # --- MATRIX MIXING (Replaces manual arithmetic) ---
+        o = [sum(W[k][j] * d[j] for j in range(NCH)) for k in range(6)]
+
+        # Apply exponential smoothing and output deadbands
+        ALPHA_SMOOTH = 0.4
+        final = [0.0] * 6
+        for k in range(6):
+            smoothed[k] += ALPHA_SMOOTH * (o[k] - smoothed[k])
+            val = smoothed[k]
+            if abs(val) < out_deadband[k]:
+                final[k] = 0.0
+            else:
+                final[k] = val
+
+        pitch, roll, smooth_yaw, trans_x, trans_y, trans_z = final
         
         for idx, dm in enumerate(delta_moments):
             print(f"{MAGENTA}S{idx} ΔμT: {dm[0]:8.2f}, {dm[1]:8.2f}, {dm[2]:8.2f}{RESET}")
