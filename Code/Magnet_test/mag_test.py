@@ -134,14 +134,28 @@ while True:
         delta_moments = []
         
         NOISE_THRESHOLD_TRANS = 15.0
-        NOISE_THRESHOLD_ROT = 10.0
+        NOISE_THRESHOLD_ROT = 15.0
         
         for idx, sensor in enumerate(sensors):
+            """
+            
+
+            delta_ut = vector - baseline_readings[idx]
+            """
+            
             components = sensor.magnetic
             vector = np.array(components)
             mx, my, mz = vector
-
-            delta_ut = vector - baseline_readings[idx]
+            
+            base_idx = idx * 3
+            
+            baseline_vector = np.array([
+                baseline_readings[base_idx],
+                baseline_readings[base_idx + 1],
+                baseline_readings[base_idx + 2]
+            ])
+            
+            delta_ut = vector - baseline_vector
             
             f_x = delta_ut[0] if abs(delta_ut[0]) > NOISE_THRESHOLD_ROT else 0.0
             f_y = delta_ut[1] if abs(delta_ut[1]) > NOISE_THRESHOLD_ROT else 0.0
