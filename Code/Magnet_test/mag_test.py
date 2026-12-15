@@ -60,6 +60,12 @@ last_pressed_time = 0
 YAW_GAIN = 3.0
 CROSS_COUPLING = 0.2
 
+#Weighted moving average (WMA) controls
+WMA_SAMPLES = 4
+WMA_HEAVY_COUNT = 2
+WMA_HEAVY_WEIGHT = 3
+d_history = []
+
 W = [
     # Row 0: Pitch (S0_z minus average of S1_z and S2_z)
     [ 0.0,  0.0,  1.0,   0.0,  0.0, -0.5,   0.0,  0.0, -0.5],
@@ -77,7 +83,7 @@ W = [
 
 NCH = 3 * len(sensors)
 smoothed = [0.0] * 6
-out_deadband = [10.0, 10.0, 10.0, 15.0, 15.0, 15.0] # Deadbands for [pitch, roll, yaw, tx, ty, tz]
+out_deadband = [15.0, 15.0, 20.0, 20.0, 20.0, 20.0] # Deadbands for [pitch, roll, yaw, tx, ty, tz]
 
 kbd = Keyboard(usb_hid.devices)
 
@@ -133,8 +139,8 @@ while True:
         magnetic_moments = ""
         delta_moments = []
         
-        NOISE_THRESHOLD_TRANS = 15.0
-        NOISE_THRESHOLD_ROT = 15.0
+        NOISE_THRESHOLD_TRANS = 20.0
+        NOISE_THRESHOLD_ROT = 20.0
         
         for idx, sensor in enumerate(sensors):
             """
@@ -221,7 +227,30 @@ while True:
         # Apply Sensor 0's 180° axis inversion directly to its X and Y deltas
         d[0] = -d[0]
         d[1] = -d[1]
-
+        
+        # --- WEIGHTED MOVING AVERAGE FILTER ---
+        max_samples = max(1, int(WMA_SAMPLES))
+        heavy_count = max(0, min(int(WMA_HEAVY_COUNT), max_samples))
+        heavy_weight = max(0.0, float(WMA_HEAVY_WEIGHT))
+        
+        d_history.append(d)
+        if len(d_history) > max_samples:
+            d_history.pop(0)
+            
+        n_hist = len(d_history)
+        heavy_start = max(0, n_hist - heavy_count)
+        raw_weights = [
+            heavy_weight if idx >= heavy_start else 1.0
+            for idx in range(n_hist)
+        ]
+        weight_total = sum(raw_weights) if sum(raw_weights) > 0 else 1.0
+        norm_weights = [w / weight_total for w in raw_weights]
+        
+        d_wma = [
+            sum(norm_weights[idx] * d_history[idx][j] for idx in range(n_hist))
+            for j in range(NCH)
+        ]
+        
         # --- MATRIX MIXING (Replaces manual arithmetic) ---
         o = [sum(W[k][j] * d[j] for j in range(NCH)) for k in range(6)]
 
@@ -245,7 +274,7 @@ while True:
         print(f"{YELLOW}mag pitch: {pitch:+5.0f}{RESET}")
         print(f"{CYAN}mag roll: {roll:+5.0f}{RESET}")
         print(f"{MAGENTA_BRIGHT}mag yaw: {smooth_yaw:+5.0f}{RESET}")
-        
+                
         print("-" * 80)
 
     except OSError:
